@@ -52,11 +52,12 @@ def read_file(value):
 
 	This function opens the file at the specified path in read mode, reads the content, prints it to the console, and then copies the content to the system clipboard (excluding the last character for formatting purposes).
 	"""
-	with open(value, 'r',encoding='utf-8') as file:
-		lines=file.read()
+	with open(value, 'r', encoding='utf-8') as file:
+		lines = file.read()
+		# Normalize line endings and avoid dropping the last character
+		lines = lines.replace('\r', '\n')
 		logging.info(lines)
-		lines.replace('\r','\n')
-		xerox.copy(lines[:-1],xsel=True)
+		xerox.copy(lines.rstrip('\n'), xsel=True)
 
 class RightClickMenu(QMenu):
 	"""
@@ -184,6 +185,8 @@ def show_menu(menu_dir:str):
 	tray = SystemTrayIcon(menu_dir=menu_dir)
 	logging.debug("SystemTrayIcon finished")
 	tray.show()
+	# Start the Qt event loop so the tray application remains running
+	app.exec_()
 
 
 if __name__ == "__main__":
@@ -225,7 +228,7 @@ menu_dir	The directory containing the system tray menu configuration. If not spe
 			logging.debug(f"No menu_dir set, trying to get {menu_dir}")
 		if not os.path.isdir(menu_dir):
 			logging.error(f"{menu_dir} doesn't exist, exiting...")
-			raise
+			raise SystemExit(1)
 		else:
 			logging.debug(f"{menu_dir} exists.")
 		show_menu(menu_dir)
