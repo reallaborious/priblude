@@ -1,10 +1,16 @@
 #! /usr/bin/env python3
 
-from PyQt5 import QtGui, QtCore
-from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QAction
-import socket,os,time
-import xerox
 import logging
+import sys
+from pathlib import Path
+
+from PyQt5 import QtGui
+from PyQt5.QtWidgets import QApplication, QMenu, QSystemTrayIcon, QStyle
+
+if sys.platform != "win32":
+	import xerox
+
+__version__ = "0.0.1"
 
 
 def menu_constructor(m,d):
@@ -21,42 +27,34 @@ def menu_constructor(m,d):
 	The function recursively explores the directories and files within the specified directory 'd', adding them to the menu 'm' as submenus for directories and actions for files. Actions are connected to a trigger function 'read_file'.
 	"""
 
-	dirs = os.listdir(d)
-	files = [ i for i in dirs if os.path.isfile(d+'/'+i) ]
-	files.sort()
-	dirs = [ i for i in dirs if i not in files ]
-	dirs.sort()
-	dirs += files
-	for i in dirs:
-		f=d+'/'+i
-		if os.path.isdir(f):
-			s=QMenu(i,m)
-			menu_constructor(s,f)
-			m.addMenu(s)
-		else:
-			a=QAction(i,m)
-			a.triggered.connect(lambda check,value=f: read_file(value))
-			# a.hovered.connect(lambda value=f: hover(value))
-			# It was an experiment with adding notes on hover. The experiment has failed, but let this string be here for posterity.
-			m.addAction(a)
+	entries = sorted(Path(d).iterdir(), key=lambda p: (not p.is_dir(), p.name))
+	for path in entries:
+		# Qt interprets a single ampersand as a keyboard mnemonic.
+		label = path.name.replace("&", "&&")
+		if path.is_dir():
+			menu_constructor(m.addMenu(label), path)
+		elif path.is_file():
+			action = m.addAction(label)
+			action.triggered.connect(lambda checked, value=path: read_file(value))
+
 
 def read_file(value):
-	"""
-	Read and print the contents of a specified file, copying its content to the clipboard.
+	"""Copy a UTF-8 snippet, omitting at most one final line break."""
+	try:
+		text = Path(value).read_text(encoding="utf-8-sig")
+	except (OSError, UnicodeError) as error:
+		logging.error("Cannot read %s: %s", value, error)
+		return
 
-	Parameters:
-    value (str): The full path to the file that needs to be read.
+	# Universal newlines convert Windows CRLF to LF before trimming.
+	if text.endswith("\n"):
+		text = text[:-1]
+	logging.info("%s", text)
+	if sys.platform == "win32":
+		QApplication.clipboard().setText(text)
+	else:
+		xerox.copy(text, xsel=True)
 
-	Returns:
-    None: The function prints the contents of the file to the console and copies the contents to the clipboard.
-
-	This function opens the file at the specified path in read mode, reads the content, prints it to the console, and then copies the content to the system clipboard (excluding the last character for formatting purposes).
-	"""
-	with open(value, 'r',encoding='utf-8') as file:
-		lines=file.read()
-		logging.info(lines)
-		lines.replace('\r','\n')
-		xerox.copy(lines[:-1],xsel=True)
 
 class RightClickMenu(QMenu):
 	"""
@@ -109,7 +107,7 @@ class SystemTrayIcon(QSystemTrayIcon):
 		are made to handle tray icon activation events. Prints to the console document the steps of the setting process.
 		"""
 		QSystemTrayIcon.__init__(self, parent)
-		self.setIcon(QtGui.QIcon("gnomeradio.xpm"))
+		self.setIcon(QApplication.style().standardIcon(QStyle.SP_FileDialogContentsView))
 
 		self.right_menu = RightClickMenu(menu_dir=menu_dir)
 		self.setContextMenu(self.right_menu)
@@ -180,7 +178,7 @@ def show_menu(menu_dir:str):
 	    installed and configured in the environment where this code runs, as it uses
 	    QApplication and SystemTrayIcon which are components of the PyQt5 library.
 	"""
-	app = QApplication([])
+	app = QApplication.instance() or QApplication([])
 	tray = SystemTrayIcon(menu_dir=menu_dir)
 	logging.debug("SystemTrayIcon finished")
 	tray.show()
@@ -189,28 +187,15 @@ def show_menu(menu_dir:str):
 if __name__ == "__main__":
 	import click
 
-	@click.command(help='''
-Creates an interactive system tray icon that generates context menus on-the-fly from a specified directory, offering functionalities corresponding to files and subdirectories found therein.
-
-menu_dir	The directory containing the system tray menu configuration. If not specified, it defaults to './menu' relative to the current working directory.
-''')
-	@click.argument('menu_dir', required=False, default=None)
+	@click.command(context_settings={"help_option_names": ["-h", "--help"]})
+	@click.argument("menu_dir", required=False, type=click.Path(exists=True, file_okay=False, readable=True, path_type=Path))
 	@click.option('-v','--verbose', is_flag=True, default=False, help="Enable verbose mode.")
 	@click.option('-q','--quiet', is_flag=True, default=False, help="Enable quiet mode (only error messages)")
 	def run_cli(menu_dir,verbose,quiet):
-		"""
-		This function sets up a system tray application. It allows for specifying a directory for menu configurations; if not provided, it defaults to the 'menu' subdirectory in the current working directory. The function checks if the provided or default directory exists and exits if it does not. It also supports a verbose mode for additional console output.
+		"""Open the snippet menu at the cursor and copy the selected file.
 
-		Parameters:
-		- menu_dir (str, optional): The directory containing the system tray menu configuration. If not specified, it defaults to './menu' relative to the current working directory.
-		- verbose (bool): If set to True, enables verbose output in the console to trace the operations being performed.
-
-		Raises:
-		- SystemExit: If the menu directory does not exist, the application will exit with an error message.
-
-		Usage:
-		- Without any arguments, the script attempts to use the default menu directory './menu' in the current working directory.
-		- If --verbose is used, additional debug information will be printed during execution.
+		MENU_DIR defaults to the menu folder beside priblude.py on Windows
+		and ./menu in the working directory on Linux.
 		"""
 		if verbose and quiet:
 			raise click.UsageError("--verbose and --quiet options cannot be used together.")
@@ -220,14 +205,11 @@ menu_dir	The directory containing the system tray menu configuration. If not spe
 		logging.basicConfig(level=log_level, format='%(asctime)s %(levelname)s: %(message)s')
 		logging.debug('Verbose mode is enabled.')
 		
-		if not menu_dir:
-			menu_dir = os.getcwd() + "/menu"
-			logging.debug(f"No menu_dir set, trying to get {menu_dir}")
-		if not os.path.isdir(menu_dir):
-			logging.error(f"{menu_dir} doesn't exist, exiting...")
-			raise
-		else:
-			logging.debug(f"{menu_dir} exists.")
+		if menu_dir is None:
+			base = Path(__file__).resolve().parent if sys.platform == "win32" else Path.cwd()
+			menu_dir = base / "menu"
+		if not menu_dir.is_dir():
+			raise click.ClickException(f"Menu directory not found: {menu_dir}")
 		show_menu(menu_dir)
 
 	run_cli()
